@@ -1,0 +1,341 @@
+---
+title: "BDS Toolbox: DV Assignment 1 Part 2"
+author: "Group 5: Anastasija Usova, Miguel Martin Hidalgo, Paulo Zirlis"
+date: "`r format(Sys.time(), '%Y-%m-%d %H:%M')`" # You must keep this line here
+output: html_document
+---
+
+## Setup environment
+```{r setup environment, include = FALSE}
+knitr::opts_chunk$set(echo = TRUE) # set default echo = TRUE for all code blocks
+rm(list = ls()) # Remove any existing objects in memory
+```
+
+```{r eval=FALSE}
+lint(rstudioapi::getSourceEditorContext()$path)
+```
+
+## A. Research question
+
+RQ 2: What are the differences in playing behaviors between students that switch games a lot within a given session, compared to students who don’t?
+
+-   Does your project take an analytical, inference, or predictive approach? Is it clear what is expected in the final data visualization with regards to the approach?
+
+Our goal is to identify which variables are associated with students’ switching behavior. In doing so, we adopt an inferential approach, because we aim to draw conclusions that can be generalized to the broader population. However, some descriptive statistics can be needed to give insights about the data we are working with. Therefore, it could be argued that an analytical approach is needed too.
+
+-   Who is your target audience? How might this influence choices for your final visualization? 
+
+In this case, the target audience is the instructors of the Behavioural Data Science Toolbox course. This means we can show more of the technical side of the data analysis. However, we should still visualize the data in an organised and clean way, in order to show what our answer is for the RQ. 
+
+
+## B. Connect to Git and load data
+
+Github Repository: [2025-dv-group-5](https://github.com/Oefenweb-Research-Collaborations/2025-dv-group-5)
+
+```{r requirements, results = "hide", message = FALSE}
+## Packages and Database
+
+# Find everything that the user currently has installed
+all_installed_packages <- installed.packages()[, "Package"]
+# Install any missing, but required packages
+# nolint start -- trick to omit some lines from the lintr checker, only if you have a good reason!
+if (!"tidyverse" %in% all_installed_packages) {install.packages("tidyverse")}
+if (!"devtools" %in% all_installed_packages) {install.packages("devtools")}
+if (!"oefenwebDatabase" %in% all_installed_packages) {devtools::install_github(repo = "Oefenweb/r-database")}
+if (!"oefenwebTools" %in% all_installed_packages) {devtools::install_github(repo = "Oefenweb/r-tools")}
+if (!"jsonlite" %in% all_installed_packages) {install.packages("jsonlite")}
+if (!"ggplot2" %in% all_installed_packages) {install.packages("ggplot2")}
+if (!"cowplot" %in% all_installed_packages) {install.packages("cowplot")}
+if (!"lintr" %in% all_installed_packages) {install.packages("lintr")}
+if (!"viridis" %in% all_installed_packages) {install.packages("viridis")}
+if (!"plotly" %in% all_installed_packages) {install.packages("plotly")}
+# nolint end
+
+# Load Required Packages
+library(tidyverse)
+library(oefenwebDatabase)
+library(oefenwebTools)
+library(jsonlite)
+library(cowplot)
+library(ggplot2)
+
+# make database connection
+con <- oefenwebDatabase::connect()
+```
+
+```{r load-data}
+# code to load data for your final visualization 
+# tip! write your SQL queries to load the data from the server in a separate .R file. source this file here
+
+data <- get_query(
+      "SELECT 
+  
+  #General statistics
+      user_id,           # User number
+      session_counter,   # Number of sessions played
+      n_items,           # Number of questions answered
+      
+  #Defining high vs low switchers
+      n_different_games, # How many games played in that session
+      duration,          # Amount of time played (I think in percentages of an hour)
+  
+  #Variables to relate to switching behaviour
+      mean_correct,      # Percentages of correctly answered questions
+      n_skip,            # Number of questions skipped
+      n_soft_quits,      # Number of times stopped playing without leaving the game
+      difficulty,        # Difficulty level of question
+      easy_ratio, medium_ratio, hard_ratio,
+      mean_rt            # Mean rating
+      
+      FROM mot_metrics_sessions",
+  con = con
+)
+```
+
+In order to define the speed of switches, we added the variable "switch_amount". This variable takes the amount of different games played within a given session and divides that by the amount of minutes played in that same session. By doing this, we calculate the proportion of amount of times switched games with respect to the amount of minutes played. This is a value between 0 and 1.
+
+One user id can have played multiple sessions, so we take the total proportion of amount of times switched games with respect to the amount of minutes played over all sessions.
+
+We decided that someone is a fast switcher or a slow switcher based on their `total_switch_amount` compared to the mean of the `total_switch_amount` values of all user id's. If their value is below the mean then they get a 0 (**slow switcher**), and if it is above the mean they get a 1 (**fast switcher**).
+
+```{r data-prep}
+### Data cleaning
+data <- data |>
+  mutate(n_soft_quits = ifelse(is.na(n_soft_quits), 0, n_soft_quits),
+         # Change variable to numeric
+         duration = as.numeric(duration),
+         # Add variable; change percentage hours into minutes
+         duration_minutes = round(duration * 60 / 100),
+         # Change 0 minutes into 1 minute in duration_minutes
+         duration_minutes = ifelse(duration_minutes == 0, 1, duration_minutes)
+        )
+
+### Fast and Slow switches
+
+switch_behav = data |>
+# We group by user_id and compute the total proportion
+# Here, user id's with values closer to 1 represent fast switchers, while user id's with values closer to 0 represent slow switchers.
+  group_by(user_id) |>
+  summarize(switch_amount = sum(n_different_games) / sum(duration_minutes))
+
+# Now, we decide if someone is a fast or slow switcher
+
+# Compute total mean
+m <- sum(data$n_different_games) / sum(data$duration_minutes)
+
+switch_behav = switch_behav |>
+# Someone is a fast switcher if their proportion value exceeds the mean proportion value
+  group_by(user_id) |>
+  mutate(switcher_type = ifelse(switch_amount > m, 1, 0))
+head(switch_behav)
+
+# Join this to original dataset
+data <- data |>
+  left_join(switch_behav, by = "user_id")
+
+# Check
+names(data)
+```
+
+## C. First visualization 
+
+Include code and a description of your first visualization here. If you have specific things you would like feedback on, you can indicate that here too. 
+
+## Plot 1
+
+Our first plot is a simple plot that shows our selfmade variable "switcher_type" which represents the division between fast switchers and slow switchers. It is an exploratory visualization, that shows there are more users that switch between games often than users who do not switch between games often.
+
+```{r plot-1}
+# Plot absolute frequency
+g1 <- switch_behav |>
+  mutate(switcher_type = factor(switcher_type,
+                         levels = c(0, 1),           #Change x-axis levels
+                         labels = c("Slow", "Fast")) #Change x-axis labels
+         ) |>
+  ggplot(aes(x = switcher_type)) +
+  geom_bar(col = "#2b8cbe", fill = "#7fcdbb") +
+  theme_bw() +
+  labs(title = "Absolute Number of Slow Switchers vs Fast Switchers",
+       x = NULL,
+       y = "Number of Users") +
+    theme(
+    plot.title = element_text(size = 12),     
+    axis.title.x = element_text(size = 10),    
+    axis.title.y = element_text(size = 10),
+    legend.title = element_text(size = 10)     
+  )
+g1
+```
+
+## Plot 2
+
+In the second plot we show the relationship between the total amount of sessions played per user ID (n = 66000) and the total amount of correctly answered questions per user ID. We show this relationships for both slow switchers (red) and fast switchers (green). In addition to plotting datapoints with geom_point(), we also showed a regression line with geom_smooth for both switcher types. 
+
+The lines in the plot show that slow switchers get more questions right compared to fast switchers as they play more sessions. This provides evidence that users who do not switch between games often get more questions right within a given amount of sessions, than users who often switch between games. However, what this plot fails to take into account is the amount of time a given user plays in a session. It could be that fast switchers have structurally shorter sessions than slow switchers, and therefore have less questions right.
+
+```{r plot-2.1}
+# Compute the amount of session every user id has done
+# Compute how many total answers every user id has gotten right
+maxsession_meancorrect = data |>
+  group_by(user_id) |>
+  summarise(max_session_counter = max(session_counter), .groups = "drop", #Choose highest value of session counter
+            total_correct = sum(mean_correct * n_items))                  #Sum of percentage correctly answered question * number of questions answered
+
+# Left join maxsession_meancorrect into switch_behav 
+switch_behav <- switch_behav |>
+  left_join(maxsession_meancorrect, by = "user_id")
+head(switch_behav)
+
+```
+
+```{r plot-2.2}
+# Plotting
+g2 <- switch_behav |>
+  mutate(total_correct = ifelse(total_correct > 20000, NA, total_correct)) |> # Set outliers as NA
+  filter(!is.na(total_correct)) |> # Remove outliers from the plot
+  ggplot(aes(
+    x = max_session_counter, 
+    y = total_correct, 
+    color = factor(switcher_type))) + 
+  geom_point() +
+  geom_smooth(method = "lm") +
+  labs(
+    title = "Total Amount of Sessions vs Total Questions Answered Correctly",
+    color = "Switcher Type",
+    x = "Total Sessions per User ID",
+    y = "Total Correct Answers per User ID") +
+  scale_color_manual(
+    values = c("#e34a33", "#7fcdbb"),
+    labels = c("0" = "Slow Switcher", "1" = "Fast Switcher")
+    ) +
+  theme_bw() +
+  theme(
+  plot.title = element_text(size = 12),     
+  axis.title.x = element_text(size = 10),    
+  axis.title.y = element_text(size = 10),
+  legend.title = element_text(size = 10)
+  )
+g2
+
+```
+## Plot 3
+
+Last plot showed that slow switchers generally get more questions correct given an amount of sessions played. However, that plot says nothing about the time played in these sessions. Therefore, for the third plot we look at the duration played per used ID in comparison to the total amount of sessions they played. 
+
+The regression line in this plot shows that slow switchers generally play more minutes given a number of sessions played. This provides explanation as to why slow switchers generally get more questions right given an amount of sessions played; they also generally play a longer amount of time in a given session than fast switchers.
+
+```{r plot-3.1}
+# Compute the amount of minutes played per user ID
+duration_user_id <- data |>
+  group_by(user_id) |>
+  summarize(duration_per_user_id = sum(duration_minutes))
+
+# Left join duration_user_id into switch_behav
+switch_behav <- switch_behav |> 
+  left_join(duration_user_id, by = "user_id")
+head(switch_behav)
+
+```
+
+```{r plot3.2}
+# Plotting
+g3 <- ggplot(data = switch_behav, aes(x = max_session_counter, 
+                        y = duration_per_user_id, 
+                        color = factor(switcher_type))) +
+  geom_point() + 
+  geom_smooth(method = "lm") +
+  labs(
+    title = "Total Amount of Sessions vs Total Time Played",
+    color = "Switcher Type",
+    x = "Total Sessions per User ID",
+    y = "Total Total Time Played per User ID") +
+  scale_color_manual(
+    values = c("#e34a33", "#7fcdbb"),
+    labels = c("0" = "Slow Switcher", "1" = "Fast Switcher")
+    ) +
+  theme_bw() +
+  theme(
+  plot.title = element_text(size = 12),     
+  axis.title.x = element_text(size = 10),    
+  axis.title.y = element_text(size = 10),
+  legend.title = element_text(size = 10)     
+  )
+g3
+
+```
+## Plot 4
+
+The final plot looks at skipping behavior per session difficulty for each switcher type. The goal was to see whether there are differences in persistence/patience (for which 'number of skipped items' was used as a proxy) among different switchers, and how this depends on the session difficulty (not item difficulty, because we only get total skips per session and not per item group). Although difficulty is a continuous variable between 0 and 2, it was filtered to only look at values 0, 1 and 2 as these were by far the most common, and would ease the interpretation of the results as well (we don't have to take into account the fact that skips are likely not equally distributed per item difficulty). The bar chart makes the differences directly visible and comparable by plotting the two switcher types next to each other. 
+
+This also makes it easy to spot the differing patterns among switchers - slow ones tend to skip more items on average, and this increases with session difficulty. The most pronounced difference is at high difficulty, at 0.136 more items skipped on average. For the fast switchers, the pattern is not as strongly linear - as difficulty increases, so does item skipping, but there is not much difference between medium and hard sessions. This may reveal that people who do not switch much tend to get frustrated more easily, and end up skipping through items at higher difficulties. Another explanation could be that fast switchers tend to have higher rating in general, and thus are better at answering items rather than skipping them. 
+
+```{r plot-4}
+# Plot skipping behaviors of different switchers based on session difficulty
+data_avgskips <- data |>
+    filter(difficulty %in% c(0, 1, 2)) |> # Take only most frequent difficulty sessions
+    group_by(difficulty, switcher_type) |>
+    summarize(averageskip = mean(n_skip, na.rm = TRUE), .groups = "drop") # Mean skips per difficulty
+
+hardskips <- data_avgskips$averageskip[data_avgskips$difficulty == 2] # Retreive avg values at hard difficulty
+differ = as.character(round(diff(hardskips), 3)) # Take their difference to highlight it in the graph
+
+g4 <- ggplot(data_avgskips, 
+       mapping = aes(y = averageskip,
+                     x = factor(difficulty, levels = c(0, 1, 2), labels = c("Easy", "Medium", "Hard")), # Factorize to preserve order
+                     fill = factor(switcher_type, labels = c("Slow", "Fast")))) +
+    geom_col(position = 'dodge') + # Set width to put columns next to each other
+    scale_fill_manual(values = c("Slow" = "#7fcdbb", "Fast" = "#e34a33")) + # Colorblind friendly colors
+    labs(title = "Item Skipping among Fast and Slow Switchers",
+         subtitle = "per Session Difficulty",
+         x = "Session Difficulty",
+         y = "Average Number of Skipped Items",
+         fill = "Switcher Type") +
+    theme_bw() +
+    annotate("text", x = 3.35, y = 0.65, label = differ) + # highlight the largest difference
+    annotate("text", y = 0.65, x = 3.1, label = "}", size = 13) +
+    theme(
+    plot.title = element_text(size = 12),
+    plot.subtitle = element_text(size = 10),
+    axis.title.x = element_text(size = 10),    
+    axis.title.y = element_text(size = 10),
+    legend.title = element_text(size = 10)     
+  )
+g4
+```
+
+## Facet Grid
+
+```{r facet, fig.height = 11, fig.width = 11, fig.align = "center"}
+#RQ
+RQ <- ggplot() +
+  annotate(geom = "text", #Use annotate() to create text in ggplot
+           label = str_wrap("What are the differences in playing behaviors between students that switch games a lot within a given session, compared to students who don’t?"),
+           x = 5,
+           y = 10
+  ) +
+  theme(panel.background = element_blank(), #Remove unnecessary text, background, lines, etc.
+        axis.text = element_blank(),
+        axis.title = element_blank(),
+        axis.ticks = element_blank()
+  )
+
+g1_g4 <- plot_grid(g1, g4, nrow = 1)
+g2_g3 <- plot_grid(g2, g3, nrow = 1)
+
+plot_grid(RQ,
+          g1_g4,
+          g2_g3,
+          nrow = 3,
+          rel_heights = c(0.3, 1, 1)
+)
+  
+```
+
+Close session:
+
+```{r close-connection}
+oefenwebDatabase::close_connections()
+
+```
+
+
